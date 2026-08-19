@@ -207,7 +207,7 @@
 
   <form id="examForm" novalidate>
 
-    <!-- Honeypot anti-spam field added here to bypass security block -->
+    <!-- Honeypot anti-spam field -->
     <input type="checkbox" name="botcheck" id="botcheck" style="display: none;">
 
     <!-- Step 0: Name -->
@@ -509,7 +509,7 @@
   form.addEventListener("input", saveState);
   form.addEventListener("change", saveState);
 
-  // ---- UPDATED Submission Logic (Bypassing Spam Filter using FormData) ----
+  // ---- FormData Submission Logic ----
   var statusBanner = document.getElementById("statusBanner");
 
   form.addEventListener("submit", function(e){
@@ -523,7 +523,6 @@
 
     var studentName = document.getElementById("studentName").value.trim();
     
-    // Using FormData instead of JSON to avoid CORS/Spam blocks
     var formData = new FormData();
     formData.append("access_key", WEB3FORMS_ACCESS_KEY);
     formData.append("subject", "New STD 12 Gujarati Test Submission — " + studentName);
@@ -531,7 +530,6 @@
     formData.append("Student Name", studentName);
     formData.append("Test Details", "STD 12 — Gujarati Unit Test 1 — August 2026");
     
-    // Sending the botcheck honeypot field
     var botcheck = document.getElementById("botcheck").checked;
     if(botcheck) { formData.append("botcheck", "true"); }
 
@@ -561,7 +559,7 @@
 
     fetch("https://api.web3forms.com/submit", {
       method: "POST",
-      body: formData // Form Data automatically sets the correct headers
+      body: formData 
     })
     .then(function(res){ return res.json(); })
     .then(function(data){
@@ -602,4 +600,3 @@
 
 </body>
 </html>
-
