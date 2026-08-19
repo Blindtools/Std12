@@ -673,15 +673,20 @@
     statusBanner.innerHTML =
       '<div class="status-banner" role="status" aria-live="polite">તમારું પેપર સબમિટ થઈ રહ્યું છે… કૃપા કરીને આ પેજ બંધ ન કરો.</div>';
 
-    // URLSearchParams produces application/x-www-form-urlencoded.
-    // This avoids a multipart preflight and is supported by Web3Forms.
+    // Web3Forms' current JavaScript integration uses JSON.
+    // Build a plain object from the URLSearchParams and send it as JSON.
+    var jsonPayload = {};
+    built.payload.forEach(function(value, key) {
+      jsonPayload[key] = value;
+    });
+
     fetch(WEB3FORMS_ENDPOINT, {
       method: "POST",
       headers: {
-        "Content-Type": "application/x-www-form-urlencoded;charset=UTF-8",
+        "Content-Type": "application/json",
         "Accept": "application/json"
       },
-      body: built.payload.toString(),
+      body: JSON.stringify(jsonPayload),
       cache: "no-store",
       credentials: "omit"
     })
