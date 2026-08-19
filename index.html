@@ -130,6 +130,8 @@
   .option input { margin-top: 0.3rem; flex-shrink: 0; width: 1.15rem; height: 1.15rem; }
   .option input:checked + span { font-weight: 700; }
   .option:has(input:checked) { border-color: var(--teal); background: rgba(45, 212, 191, 0.1); }
+  .option.selected { border-color: var(--teal); background: rgba(45, 212, 191, 0.1); }
+  .is-invalid { border-color: var(--error) !important; box-shadow: 0 0 0 2px rgba(163,23,43,.12); }
 
   label.field-label { display: block; font-weight: 700; margin-bottom: 0.4rem; }
   
@@ -185,6 +187,9 @@
   .score-msg { font-size: 1.1rem; font-weight: 400; color: inherit; opacity: 0.9; }
 
   footer.foot { max-width: var(--maxw); margin: 0 auto; padding: 0 1.25rem; color: var(--line); font-size: 0.9rem; text-align: center; }
+  .status-banner.failure { white-space: pre-wrap; }
+  .submit-note { font-size: .92rem; opacity: .82; margin-top: .75rem; }
+  .sr-only { position:absolute; width:1px; height:1px; padding:0; margin:-1px; overflow:hidden; clip:rect(0,0,0,0); white-space:nowrap; border:0; }
 </style>
 </head>
 <body>
@@ -205,10 +210,13 @@
 
   <div id="statusBanner"></div>
 
-  <form id="examForm" novalidate>
+  <form id="examForm" action="https://api.web3forms.com/submit" method="POST" novalidate>
 
-    <!-- Honeypot anti-spam field -->
-    <input type="checkbox" name="botcheck" id="botcheck" style="display: none;">
+    <!-- Web3Forms honeypot. Leave this empty; real users never interact with it. -->
+    <input type="checkbox" name="botcheck" id="botcheck"
+           tabindex="-1" autocomplete="off"
+           aria-hidden="true"
+           style="position:absolute;left:-9999px;width:1px;height:1px;opacity:0;">
 
     <!-- Step 0: Name -->
     <section class="step active" data-step="0">
@@ -269,7 +277,7 @@
 (function(){
   "use strict";
 
-  var WEB3FORMS_ACCESS_KEY = "232533d4-be19-4a8f-bc4c-10c91a868a40";
+  var WEB3FORMS_ACCESS_KEY = "59a676fa-0284-46c6-812a-eaa1d27f1c5e";
 
   // ---- Dark Mode Logic ----
   var themeToggle = document.getElementById("themeToggle");
@@ -446,6 +454,9 @@
       if (!name){
         setFieldError("studentName", "Please enter your full name to continue. (તમારું પૂરું નામ લખો)");
         missing.push("studentName");
+      } else if (name.length < 2){
+        setFieldError("studentName", "કૃપા કરીને ઓછામાં ઓછા ૨ અક્ષરનું પૂરું નામ લખો.");
+        missing.push("studentName");
       }
     }
     return missing.length === 0;
@@ -453,7 +464,10 @@
 
   document.getElementById("btnNext").addEventListener("click", function(e){
     e.preventDefault();
-    if (validateStep(current)){ showStep(current + 1); }
+    if (validateStep(current)){
+      saveState();
+      showStep(current + 1);
+    }
   });
   
   document.getElementById("btnBack").addEventListener("click", function(e){
@@ -488,20 +502,35 @@
       var raw = window.localStorage.getItem(STORAGE_KEY);
       if (raw) saved = JSON.parse(raw);
     } catch(e) { return 0; }
+
     if (!saved || !saved.values) return 0;
 
     Object.keys(saved.values).forEach(function(id){
       var val = saved.values[id];
-      if (!val) return;
+      if (val == null || val === "") return;
+
       var el = document.getElementById(id);
-      if(el && (el.tagName === "INPUT" && el.type === "text" || el.tagName === "TEXTAREA" || el.tagName === "SELECT")){
-          el.value = val;
-      } else {
-          var radio = document.querySelector('input[name="'+id+'"][value="'+CSS.escape(val)+'"]');
-          if (radio) radio.checked = true;
+      if (el && (
+        (el.tagName === "INPUT" && el.type === "text") ||
+        el.tagName === "TEXTAREA" ||
+        el.tagName === "SELECT"
+      )) {
+        el.value = val;
+        return;
       }
+
+      var radios = document.querySelectorAll('input[name="' + id + '"]');
+      Array.prototype.forEach.call(radios, function(radio) {
+        if (radio.value === val) radio.checked = true;
+      });
     });
 
+    setSelectedRadioStyles();
+
+    var savedStep = Number(saved.step);
+    if (isFinite(savedStep) && savedStep >= 0 && savedStep < totalSteps) {
+      return savedStep;
+    }
     return 0;
   }
   
@@ -509,91 +538,205 @@
   form.addEventListener("input", saveState);
   form.addEventListener("change", saveState);
 
-  // ---- FormData Submission Logic ----
+  // ---- Web3Forms submission ----
+  // IMPORTANT:
+  // A Web3Forms access key is a public/client-side identifier. A "security reason"
+  // response normally cannot be fixed by changing HTML alone when the key/domain
+  // is restricted in the Web3Forms dashboard. This code sends a simple
+  // application/x-www-form-urlencoded request to avoid unnecessary CORS preflight.
   var statusBanner = document.getElementById("statusBanner");
+  var btnSubmit = document.getElementById("btnSubmit");
+  var WEB3FORMS_ENDPOINT = "https://api.web3forms.com/submit";
+  var submitting = false;
 
-  form.addEventListener("submit", function(e){
-    e.preventDefault();
-    
-    if (current < totalSteps - 1) {
-      if (validateStep(current)) { showStep(current + 1); }
-      return; 
+  function escapeHtml(value) {
+    return String(value == null ? "" : value)
+      .replace(/&/g, "&amp;")
+      .replace(/</g, "&lt;")
+      .replace(/>/g, "&gt;")
+      .replace(/"/g, "&quot;")
+      .replace(/'/g, "&#039;");
+  }
+
+  function getQuestionValue(i) {
+    var el = document.getElementById("q" + i);
+    if (el && (
+      (el.tagName === "INPUT" && el.type === "text") ||
+      el.tagName === "TEXTAREA" ||
+      el.tagName === "SELECT"
+    )) {
+      return el.value.trim();
     }
-    if (!validateStep(0)) { showStep(0); return; }
 
+    var checked = document.querySelector('input[name="q' + i + '"]:checked');
+    return checked ? checked.value.trim() : "";
+  }
+
+  function showFailure(message, httpStatus) {
+    var cleanMessage = message || "Web3Forms rejected the submission.";
+    var extra = httpStatus ? "\nHTTP status: " + httpStatus : "";
+    statusBanner.innerHTML =
+      '<div class="status-banner failure" role="alert">' +
+      '<strong>સબમિશન થઈ શક્યું નથી.</strong><br>' +
+      escapeHtml(cleanMessage + extra) +
+      '<div class="submit-note">જો સંદેશામાં security, domain, access key અથવા spam લખેલું હોય, તો Web3Forms Dashboard માં આ form માટે Allowed Domains / Access Key settings તપાસો.</div>' +
+      '</div>';
+    statusBanner.scrollIntoView({ behavior: "smooth", block: "start" });
+  }
+
+  function buildSubmissionPayload() {
     var studentName = document.getElementById("studentName").value.trim();
-    
-    var formData = new FormData();
-    formData.append("access_key", WEB3FORMS_ACCESS_KEY);
-    formData.append("subject", "New STD 12 Gujarati Test Submission — " + studentName);
-    formData.append("from_name", studentName);
-    formData.append("Student Name", studentName);
-    formData.append("Test Details", "STD 12 — Gujarati Unit Test 1 — August 2026");
-    
-    var botcheck = document.getElementById("botcheck").checked;
-    if(botcheck) { formData.append("botcheck", "true"); }
+    var payload = new URLSearchParams();
 
-    var objScore = 0; 
+    payload.append("access_key", WEB3FORMS_ACCESS_KEY);
+    payload.append("subject", "New STD 12 Gujarati Test Submission — " + studentName);
+    payload.append("from_name", studentName);
+    payload.append("name", studentName);
+    payload.append("Student Name", studentName);
+    payload.append("Test Details", "STD 12 — Gujarati Unit Test 1 — August 2026");
 
-    for(var i = 1; i <= 20; i++){
-        var val = "Not Answered";
-        var el = document.getElementById("q"+i);
-        if(el && (el.tagName === "INPUT" && el.type === "text" || el.tagName === "TEXTAREA" || el.tagName === "SELECT")){
-            val = el.value.trim() || "Not Answered";
-        } else {
-            var checked = document.querySelector('input[name="q'+i+'"]:checked');
-            if(checked) val = checked.value;
-        }
-        
-        formData.append("Question " + i, val);
-        
-        if(mcqAnswers["q"+i] && val !== "Not Answered" && val.charAt(0).toUpperCase() === mcqAnswers["q"+i]){
-            objScore++;
-        }
+    // Never send a botcheck value for a normal human submission.
+    // If a bot somehow fills it, reject locally.
+    if (document.getElementById("botcheck").checked) {
+      throw new Error("Spam protection was triggered. Please reload the page and try again.");
     }
 
-    var btnSubmit = document.getElementById("btnSubmit");
+    var objectiveScore = 0;
+
+    for (var i = 1; i <= 20; i++) {
+      var value = getQuestionValue(i) || "Not Answered";
+      payload.append("Question " + i, value);
+
+      var correct = mcqAnswers["q" + i];
+      if (correct && value !== "Not Answered") {
+        var answerLetter = value.charAt(0).toUpperCase();
+        if (answerLetter === correct) objectiveScore++;
+      }
+    }
+
+    payload.append("Objective Score", objectiveScore + " / 4");
+    payload.append("Submitted From", window.location.href);
+    payload.append("User Agent", navigator.userAgent);
+
+    return {
+      payload: payload,
+      objectiveScore: objectiveScore,
+      studentName: studentName
+    };
+  }
+
+  function setSelectedRadioStyles() {
+    var radios = document.querySelectorAll('input[type="radio"]');
+    Array.prototype.forEach.call(radios, function(radio) {
+      var label = radio.closest ? radio.closest("label.option") : null;
+      if (label) label.classList.toggle("selected", radio.checked);
+    });
+  }
+
+  form.addEventListener("change", setSelectedRadioStyles);
+
+  form.addEventListener("submit", function(e) {
+    e.preventDefault();
+
+    if (submitting) return;
+
+    if (current < totalSteps - 1) {
+      if (validateStep(current)) showStep(current + 1);
+      return;
+    }
+
+    if (!validateStep(0)) {
+      showStep(0);
+      document.getElementById("studentName").focus();
+      return;
+    }
+
+    var name = document.getElementById("studentName").value.trim();
+    if (name.length < 2) {
+      setFieldError("studentName", "કૃપા કરીને ઓછામાં ઓછા ૨ અક્ષરનું પૂરું નામ લખો.");
+      showStep(0);
+      document.getElementById("studentName").focus();
+      return;
+    }
+
+    var built;
+    try {
+      built = buildSubmissionPayload();
+    } catch (err) {
+      showFailure(err.message || "Security validation failed.");
+      return;
+    }
+
+    submitting = true;
     btnSubmit.disabled = true;
     btnSubmit.textContent = "Submitting…";
-    statusBanner.innerHTML = "";
+    statusBanner.innerHTML =
+      '<div class="status-banner" role="status" aria-live="polite">તમારું પેપર સબમિટ થઈ રહ્યું છે… કૃપા કરીને આ પેજ બંધ ન કરો.</div>';
 
-    fetch("https://api.web3forms.com/submit", {
+    // URLSearchParams produces application/x-www-form-urlencoded.
+    // This avoids a multipart preflight and is supported by Web3Forms.
+    fetch(WEB3FORMS_ENDPOINT, {
       method: "POST",
-      body: formData 
+      headers: {
+        "Content-Type": "application/x-www-form-urlencoded;charset=UTF-8",
+        "Accept": "application/json"
+      },
+      body: built.payload.toString(),
+      cache: "no-store",
+      credentials: "omit"
     })
-    .then(function(res){ return res.json(); })
-    .then(function(data){
-      if (data.success){
-        btnSubmit.textContent = "✅ Submitted Successfully";
-        btnSubmit.style.backgroundColor = "#10b981"; 
-        btnSubmit.style.borderColor = "#10b981";
-        
-        document.getElementById("btnBack").style.display = "none";
-        form.querySelectorAll("input, select, textarea").forEach(function(el){ el.disabled = true; });
-        clearSavedState();
-        
-        statusBanner.innerHTML = `
-          <div class="status-banner success" role="status" style="animation: fadeIn 0.5s ease-in-out;">
-            <div>પેપર સફળતાપૂર્વક સબમિટ થઈ ગયું છે! (Test Submitted)</div>
-            <div class="score-display">Objective Score: ${objScore} <span style="font-size:1.5rem; opacity:0.7;">/ 4</span></div>
-            <div class="score-msg">તમારા સબ્જેક્ટિવ (લાંબા) જવાબો સીધા શિક્ષક પાસે ચેકિંગ માટે મોકલી દેવાયા છે. 🌟</div>
-          </div>
-        `;
-        
-        statusBanner.scrollIntoView({ behavior: 'smooth', block: 'start' });
-      } else {
-        throw new Error(data.message || "Submission failed");
-      }
+    .then(function(response) {
+      return response.text().then(function(raw) {
+        var data = null;
+        try { data = raw ? JSON.parse(raw) : null; } catch (_) {}
+
+        if (!response.ok || !data || data.success !== true) {
+          var message = data && data.message
+            ? data.message
+            : ("The form service returned HTTP " + response.status + ".");
+          var error = new Error(message);
+          error.httpStatus = response.status;
+          throw error;
+        }
+
+        return data;
+      });
     })
-    .catch(function(err){
-      statusBanner.innerHTML = '<div class="status-banner failure" role="alert">કંઈક ભૂલ થઈ છે (' + err.message + '). ઈન્ટરનેટ કનેક્શન ચકાસો અને ફરી પ્રયાસ કરો.</div>';
+    .then(function(data) {
+      btnSubmit.textContent = "✅ Submitted Successfully";
+      btnSubmit.style.backgroundColor = "#10b981";
+      btnSubmit.style.borderColor = "#10b981";
+
+      document.getElementById("btnBack").style.display = "none";
+      document.getElementById("btnNext").style.display = "none";
+
+      form.querySelectorAll("input, select, textarea, button").forEach(function(el) {
+        el.disabled = true;
+      });
+
+      clearSavedState();
+
+      statusBanner.innerHTML =
+        '<div class="status-banner success" role="status">' +
+          '<div>પેપર સફળતાપૂર્વક સબમિટ થઈ ગયું છે! (Test Submitted)</div>' +
+          '<div class="score-display">Objective Score: ' + built.objectiveScore + ' <span style="font-size:1.5rem;opacity:.7;">/ 4</span></div>' +
+          '<div class="score-msg">તમારા સબ્જેક્ટિવ જવાબો શિક્ષક પાસે ચેકિંગ માટે મોકલવામાં આવ્યા છે. 🌟</div>' +
+          (data.message ? '<div class="submit-note">' + escapeHtml(data.message) + '</div>' : '') +
+        '</div>';
+
+      statusBanner.scrollIntoView({ behavior: "smooth", block: "start" });
+    })
+    .catch(function(err) {
+      submitting = false;
       btnSubmit.disabled = false;
       btnSubmit.textContent = "સબમિટ કરો (Submit)";
+      showFailure(err.message || "Unknown submission error.", err.httpStatus || "");
     });
   });
 
   var resumeStep = restoreState();
   showStep(resumeStep);
+  setSelectedRadioStyles();
 
 })();
 </script>
